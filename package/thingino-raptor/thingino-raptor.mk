@@ -1,4 +1,4 @@
-THINGINO_RAPTOR_VERSION = 6afaff96c8080c917ff60d9e36892f28d1cdc4b0
+THINGINO_RAPTOR_VERSION = eea0972f10c1a97e304bea0f87531a4ec8ffb4f0
 THINGINO_RAPTOR_SITE = https://github.com/gtxaspec/raptor
 THINGINO_RAPTOR_SITE_METHOD = git
 
@@ -38,7 +38,7 @@ THINGINO_RAPTOR_PLATFORM = $(shell echo $(SOC_FAMILY) | tr a-z A-Z)
 # Feature flags
 ifeq ($(BR2_PACKAGE_THINGINO_RAPTOR_AAC),y)
 THINGINO_RAPTOR_MAKE_OPTS += AAC=1
-THINGINO_RAPTOR_DEPENDENCIES += faac libhelix-aac
+THINGINO_RAPTOR_DEPENDENCIES += faac
 endif
 
 ifeq ($(BR2_PACKAGE_THINGINO_RAPTOR_OPUS),y)
@@ -157,6 +157,24 @@ define THINGINO_RAPTOR_BUILD_CMDS
 		-C $(@D) $(THINGINO_RAPTOR_TARGETS)
 endef
 
+THINGINO_RAPTOR_UI_LIST = $(call qstrip,$(BR2_PACKAGE_THINGINO_RAPTOR_UI_$(1)))
+THINGINO_RAPTOR_UI_EMPTY :=
+THINGINO_RAPTOR_UI_SPACE := $(THINGINO_RAPTOR_UI_EMPTY) $(THINGINO_RAPTOR_UI_EMPTY)
+THINGINO_RAPTOR_UI_JSON = [$(subst $(THINGINO_RAPTOR_UI_SPACE),$(comma),$(foreach v,$(call THINGINO_RAPTOR_UI_LIST,$(1)),"$(v)"))]
+
+# The choices the stream pages offer, from the camera profile, as the script
+# the pages load before preview.js. Empty lists leave the text boxes alone.
+define THINGINO_RAPTOR_INSTALL_STREAM_CHOICES
+	$(INSTALL) -d $(TARGET_DIR)/var/www/a
+	{ \
+		echo '// Written at build from BR2_PACKAGE_THINGINO_RAPTOR_UI_*.'; \
+		echo 'window.thinginoStreamChoices = {'; \
+		echo '  stream0: {resolutions: $(call THINGINO_RAPTOR_UI_JSON,STREAM0_RESOLUTIONS), bitrates: $(call THINGINO_RAPTOR_UI_JSON,STREAM0_BITRATES), profiles: $(call THINGINO_RAPTOR_UI_JSON,PROFILES)},'; \
+		echo '  stream1: {resolutions: $(call THINGINO_RAPTOR_UI_JSON,STREAM1_RESOLUTIONS), bitrates: $(call THINGINO_RAPTOR_UI_JSON,STREAM1_BITRATES), profiles: $(call THINGINO_RAPTOR_UI_JSON,PROFILES)}'; \
+		echo '};'; \
+	} > $(TARGET_DIR)/var/www/a/stream-choices.js
+endef
+
 define THINGINO_RAPTOR_INSTALL_TARGET_CMDS
 	# Install the thingino-agent backend adapter at the fixed path, overwriting
 	# the null fallback installed by thingino-agent.
@@ -182,12 +200,26 @@ define THINGINO_RAPTOR_INSTALL_TARGET_CMDS
 	# Install same-origin WHIP proxy used by native preview (no iframe).
 	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/www/x/webrtc-whip.cgi \
 		$(TARGET_DIR)/var/www/x/webrtc-whip.cgi
+	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/www/x/zoom.cgi \
+		$(TARGET_DIR)/var/www/x/zoom.cgi
+	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/zoom.js \
+		$(TARGET_DIR)/var/www/a/zoom.js
 
 	# WebUI plugin (streamer pages, audio, save/restart CGIs)
 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/raptor.webui.json \
 		$(TARGET_DIR)/var/www/a/plugins/raptor.webui.json
+	if [ "$(BR2_PACKAGE_THINGINO_RAPTOR_WEBTORRENT)" = "y" ]; then \
+		$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/raptor-webtorrent.webui.json \
+			$(TARGET_DIR)/var/www/a/plugins/raptor-webtorrent.webui.json; \
+	fi
 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/config-audio.html \
 		$(TARGET_DIR)/var/www/config-audio.html
+	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/config-privacy.html \
+		$(TARGET_DIR)/var/www/config-privacy.html
+	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/privacy-screen.js \
+		$(TARGET_DIR)/var/www/a/privacy-screen.js
+	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/S33raptor-privacy \
+		$(TARGET_DIR)/etc/init.d/S33raptor-privacy
 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/streamer-image.html \
 		$(TARGET_DIR)/var/www/streamer-image.html
 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/streamer-main.html \
@@ -198,6 +230,10 @@ define THINGINO_RAPTOR_INSTALL_TARGET_CMDS
 		$(TARGET_DIR)/var/www/streamer-sensor.html
 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/streamer-substream.html \
 		$(TARGET_DIR)/var/www/streamer-substream.html
+	if [ "$(BR2_PACKAGE_THINGINO_RAPTOR_WEBTORRENT)" = "y" ]; then \
+		$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/streamer-webtorrent.html \
+			$(TARGET_DIR)/var/www/streamer-webtorrent.html; \
+	fi
 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/tool-timelapse.html \
 		$(TARGET_DIR)/var/www/tool-timelapse.html
 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/streamer.js \
@@ -206,6 +242,9 @@ define THINGINO_RAPTOR_INSTALL_TARGET_CMDS
 		$(TARGET_DIR)/var/www/a/preview-endpoints.js
 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/streamer-config.js \
 		$(TARGET_DIR)/var/www/a/streamer-config.js
+	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/streamer-choices.js \
+		$(TARGET_DIR)/var/www/a/streamer-choices.js
+	$(call THINGINO_RAPTOR_INSTALL_STREAM_CHOICES)
 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/streamer-osd.js \
 		$(TARGET_DIR)/var/www/a/streamer-osd.js
 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/streamer-image.js \
@@ -214,6 +253,10 @@ define THINGINO_RAPTOR_INSTALL_TARGET_CMDS
 		$(TARGET_DIR)/var/www/a/audio.js
 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/tool-timelapse.js \
 		$(TARGET_DIR)/var/www/a/tool-timelapse.js
+	if [ "$(BR2_PACKAGE_THINGINO_RAPTOR_WEBTORRENT)" = "y" ]; then \
+		$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/streamer-webtorrent.js \
+			$(TARGET_DIR)/var/www/a/streamer-webtorrent.js; \
+	fi
 	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/www/x/json-config-save.cgi \
 		$(TARGET_DIR)/var/www/x/json-config-save.cgi
 	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/www/x/restart-streamer.cgi \
@@ -222,6 +265,10 @@ define THINGINO_RAPTOR_INSTALL_TARGET_CMDS
 		$(TARGET_DIR)/var/www/x/json-sensor-upload.cgi
 	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/www/x/json-timelapse.cgi \
 		$(TARGET_DIR)/var/www/x/json-timelapse.cgi
+	if [ "$(BR2_PACKAGE_THINGINO_RAPTOR_WEBTORRENT)" = "y" ]; then \
+		$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/www/x/json-webtorrent.cgi \
+			$(TARGET_DIR)/var/www/x/json-webtorrent.cgi; \
+	fi
 	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/www/x/dl0.jpg \
 		$(TARGET_DIR)/var/www/x/dl0.jpg
 	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/www/x/dl1.jpg \
@@ -241,6 +288,21 @@ define THINGINO_RAPTOR_INSTALL_TARGET_CMDS
 	else \
 		$(INSTALL) -D -m 0755 $(@D)/config/S31raptor \
 			$(TARGET_DIR)/etc/init.d/S31raptor; \
+	fi
+	# Video pipeline watchdog (SigmaStar: it reads mi_venc's frame counters):
+	# fault reports, a raptor restart on an encoder stall, a reboot if that fails.
+	if [ "$(BR2_SOC_VENDOR_SIGMASTAR)" = "y" ]; then \
+		$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/raptor-watchdog \
+			$(TARGET_DIR)/usr/sbin/raptor-watchdog; \
+		$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/S34raptor-watchdog \
+			$(TARGET_DIR)/etc/init.d/S34raptor-watchdog; \
+	fi
+	# Photosensing page for ric; daynightd ships its own under the same name.
+	if [ "$(BR2_PACKAGE_THINGINO_RAPTOR_RIC)" = "y" ]; then \
+		$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/config-photosensing.html \
+			$(TARGET_DIR)/var/www/config-photosensing.html; \
+		$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/daynight-thresholds.js \
+			$(TARGET_DIR)/var/www/a/daynight-thresholds.js; \
 	fi
 	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/privacy \
 		$(TARGET_DIR)/usr/sbin/privacy
@@ -301,6 +363,15 @@ define THINGINO_RAPTOR_INSTALL_PREVIEW
 		$(TARGET_DIR)/var/www/preview.html
 endef
 THINGINO_RAPTOR_TARGET_FINALIZE_HOOKS += THINGINO_RAPTOR_INSTALL_PREVIEW
+
+# Raptor's copy of the imaging script, installed over thingino-webui's for the
+# same reason as preview.html above. The noise-reduction fields are left to
+# streamer-image.js, so the common script stays streamer-agnostic.
+define THINGINO_RAPTOR_INSTALL_PREVIEW_JS
+	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/preview.js \
+		$(TARGET_DIR)/var/www/a/preview.js
+endef
+THINGINO_RAPTOR_TARGET_FINALIZE_HOOKS += THINGINO_RAPTOR_INSTALL_PREVIEW_JS
 
 # Raptor-only send2 capture (copy_photo/copy_video via raptorctl/RMR). Installed
 # from a finalize hook so it wins over package/thingino-send2's prudynt default

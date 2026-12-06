@@ -45,7 +45,26 @@ $(OUTPUT_DIR)/.config:
 	@$(TEAL) "$@"
 	$(MAKE) force-config
 
-ifeq ($(BR2_PACKAGE_THINGINO_KOPT_MMC0_BOOT),y)
+ifeq ($(SOC_VENDOR),sigmastar)
+# board/sigmastar/post-image.sh owns this vendor's NOR layout end to end: it
+# sizes the kernel and rootfs partitions to the images actually built, writes
+# the environment describing them, and assembles the firmware image.
+#
+# BR2_ROOTFS_POST_IMAGE_SCRIPT names it, but Buildroot runs post-image scripts
+# only from target-post-image, reachable via world/all, and this Makefile builds
+# rootfs-squashfs directly. Left to the generic SFC path below, a SigmaStar
+# board gets an Ingenic environment: jz_sfc mtdparts the kernel cannot match,
+# env at the wrong offset, and no LX_MEM/mma_heap carveout.
+#
+# The script writes u-boot-env.bin and $(FIRMWARE_NAME_FULL) itself, so neither
+# $(UB_ENV_BIN) nor the assembly below is a prerequisite here.
+$(FIRMWARE_BIN_FULL): $(U_BOOT_BIN) $(KERNEL_BIN) $(ROOTFS_BIN)
+	@$(TEAL) "$@"
+	CAMERA=$(CAMERA) SOC_MODEL=$(SOC_MODEL) \
+	HOST_DIR=$(HOST_DIR) \
+	$(BR2_EXTERNAL)/board/sigmastar/post-image.sh $(OUTPUT_DIR)/images
+
+else ifeq ($(BR2_PACKAGE_THINGINO_KOPT_MMC0_BOOT),y)
 # MMC SD card image layout:
 #   Block 0:      INGE header (total size + descriptor terminator)
 #   Block 1-33:   Reserved
@@ -180,6 +199,23 @@ endif
 # create data partition image (merged config + extras, single overlay)
 $(DATA_BIN): $(ROOTFS_BIN) $(U_BOOT_BIN)
 	@$(TEAL) "$@"
+	# JFFS2 needs 5 erase blocks and the data partition is only the flash
+	# tail, so a rootfs that grew too far leaves an overlay that cannot mount.
+	# Fail before writing an image instead of letting the camera find out.
+	@if [ $(ROOTFS_BIN_SIZE) -gt $(ROOTFS_PARTITION_MAX) ]; then \
+		$(RED) "ROOTFS TOO LARGE FOR THE LAYOUT: $(ROOTFS_BIN_SIZE) > $(ROOTFS_PARTITION_MAX) bytes"; \
+		$(RED) "  JFFS2 data needs $(JFFS2_MIN_SIZE) bytes (5 x $(JFFS2_NOR_ERASE_BLOCK)): shrink the rootfs by $$(($(ROOTFS_BIN_SIZE) - $(ROOTFS_PARTITION_MAX))) bytes"; \
+		exit 1; \
+	fi
+	@if [ -n "$(ROOTFS_PARTITION_KB)" ] && [ $(ROOTFS_BIN_SIZE) -gt $(ROOTFS_PARTITION_SIZE) ]; then \
+		$(RED) "ROOTFS TOO LARGE FOR ITS FIXED PARTITION: $(ROOTFS_BIN_SIZE) > $(ROOTFS_PARTITION_SIZE) bytes (ROOTFS_PARTITION_KB=$(ROOTFS_PARTITION_KB))"; \
+		exit 1; \
+	fi
+	@if [ $(DATA_PARTITION_SIZE) -lt $(JFFS2_MIN_SIZE) ]; then \
+		$(RED) "DATA PARTITION TOO SMALL FOR JFFS2: $(DATA_PARTITION_SIZE) < $(JFFS2_MIN_SIZE) bytes"; \
+		$(RED) "  JFFS2 needs 5 erase blocks of $(JFFS2_ERASE_BLOCK) bytes"; \
+		exit 1; \
+	fi
 	# remove older image if present
 	if [ -f $@ ]; then rm $@; fi
 	rm -rf $(OUTPUT_DIR)/data
@@ -198,8 +234,15 @@ $(DATA_BIN): $(ROOTFS_BIN) $(U_BOOT_BIN)
 		$(RSYNC) --exclude='.gitkeep' --archive "$$dir"/ $(OUTPUT_DIR)/data/overlay/root/opt/; \
 	done
 	# pack the data partition image
+	# --no-cleanmarkers: the padded empty blocks must stay all-0xFF. The
+	# 3.10 jz_sfc NOR driver reports 64 KiB erase blocks, so a 32 KiB image
+	# leaves a cleanmarker in the middle of every empty 64 KiB block; jffs2
+	# then treats the block as clean, writes over the stray marker and the
+	# node reads back with a Data CRC error (EIO). All-0xFF blocks are erased
+	# by jffs2 itself at the first mount with the kernel's real erase size.
 	$(HOST_DIR)/sbin/mkfs.jffs2 --little-endian --squash --output=$@ --root=$(OUTPUT_DIR)/data/overlay/ \
-		--eraseblock=$(JFFS2_ERASE_BLOCK) --pad=$(DATA_PARTITION_SIZE)
+		--eraseblock=$(JFFS2_ERASE_BLOCK) --pad=$(DATA_PARTITION_SIZE) --no-cleanmarkers
+	$(SCRIPTS_DIR)/check-jffs2-cleanmarkers.sh $@
 
 # rebuild kernel
 $(KERNEL_BIN):
@@ -264,6 +307,10 @@ else
 	echo "mtdparts=$(UBOOT_FLASH_CONTROLLER):$(U_BOOT_SIZE_KB)k(boot),$(UB_ENV_SIZE_KB)k(env),$(BACKUP_SIZE_KB)k(backup),$(KERNEL_SIZE_KB)k(kernel),$(ROOTFS_SIZE_KB)k(rootfs),$(DATA_SIZE_KB)k(data),$(FLASH_SIZE_KB)k@0(all)" >> $@
 	echo 'bootcmd=$(AUTOUPDATE_PREFIX)sf probe;setenv bootargs mem=$${osmem} rmem=$${rmem}$$(UBOOT_ISPMEM)$$(UBOOT_NMEM) console=$${serialport},$${baudrate}n8 panic=$${panic_timeout} root=$${root} rootfstype=$${rootfstype} init=$${init} mtdparts=$${mtdparts};sf read $${loadaddr} $${kern_addr} $${kern_size};bootm $${loadaddr}' >> $@
 endif
+ifeq ($(KERNEL_VERSION),7.4)
+	# Mainline unpacks to ~6 MiB at 0x80100000, over the default loadaddr.
+	sed -i 's/^loadaddr=.*/loadaddr=0x82000000/' $@
+endif
 	@if ! grep -q '^BR2_THINGINO_SDCARD=y' $(OUTPUT_DIR)/.config 2>/dev/null; then \
 		sed -i '/^autoupdate=/d; /^loaduenv=/d; /^mmc_power=/d; /^preboot=/d; /^gpio_mmc_power=/d; /^gpio_mmc_power_active_low=/d; s|run autoupdate;||; s|run loaduenv;||' $@; \
 	fi
@@ -272,10 +319,21 @@ endif
 	fi
 	exit
 
-# Rebuild U-Boot with actual partition sizes after rootfs is ready
+# Rebuild U-Boot with actual partition sizes after rootfs is ready.
+#
+# Ingenic only: its U-Boot has the partition table compiled in. SigmaStar's
+# comes from sigmastar-uboot, which Buildroot has already installed under
+# SOC_UBOOT_BIN by now, and reads its table from the environment, so there is
+# nothing to feed back -- and uboot-dirclean does not exist without
+# BR2_TARGET_UBOOT.
 $(U_BOOT_BIN): $(U_BOOT_ENV_TXT)
+ifeq ($(SOC_VENDOR),sigmastar)
+	@test -f $@ || { echo "ERROR: $@ not found -- is BR2_PACKAGE_SIGMASTAR_UBOOT set?"; exit 1; }
+	@touch $@
+else
 	$(info -------------------------------- $@ (rebuilding with actual partition sizes))
 	$(call thingino_run_build,$(BR2_MAKE) $(BR2_MAKE_JOBS) host-libyaml host-uboot-tools uboot-dirclean uboot)
+endif
 
 $(UB_ENV_BIN): $(U_BOOT_ENV_TXT)
 	@$(TEAL) "$@"
@@ -404,6 +462,7 @@ show-vars:
 	@echo "FLASH_SIZE = $(FLASH_SIZE)";
 	@echo "FLASH_SIZE_KB = $(FLASH_SIZE_KB)";
 	@echo "FLASH_SIZE_MB = $(FLASH_SIZE_MB)";
+	@echo "FLASH_LAYOUT_MB = $(FLASH_LAYOUT_MB)";
 	@echo "HOST_DIR = $(HOST_DIR)";
 	@echo "IP = $(IP)";
 	@echo "ISP_CH0_PRE_DEQUEUE_INTERRUPT_PROCESS = $(ISP_CH0_PRE_DEQUEUE_INTERRUPT_PROCESS)";

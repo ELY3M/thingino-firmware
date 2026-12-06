@@ -8,7 +8,8 @@ config BR2_PACKAGE_THINGINO_SYSTEM_INGENIC
 	bool "Ingenic platform utilities"
 	depends on BR2_PACKAGE_THINGINO_SYSTEM && BR2_SOC_VENDOR_INGENIC
 	help
-	  soc, sensor, usb-role and S03mac, from files/ingenic/.
+	  soc, sensor, usb-role and S03mac (with lib-serial-mac, which it
+	  sources), from files/ingenic/.
 
 	  All four are tied to the silicon: soc and usb-role read Ingenic
 	  registers through devmem, S03mac reads the serial-number registers
@@ -18,6 +19,21 @@ config BR2_PACKAGE_THINGINO_SYSTEM_INGENIC
 
 	  Another vendor supplies its own block rather than teaching these
 	  to branch.
+
+config BR2_PACKAGE_THINGINO_SYSTEM_SIGMASTAR
+	default y
+	bool "SigmaStar platform utilities"
+	depends on BR2_PACKAGE_THINGINO_SYSTEM && BR2_SOC_VENDOR_SIGMASTAR
+	help
+	  soc, sensor, usb-role and S03mac, from files/sigmastar/.
+
+	  None of them touches the Ingenic registers, which fault here. soc
+	  reports the build-stamped model and family and, on an Infinity6E,
+	  the OTP die ID. S03mac derives the MAC from that die ID where soc
+	  reports one and otherwise writes nothing, so the board keeps its
+	  ethaddr. sensor reports the configured sensor and the streamer's
+	  geometry, and usb-role is a no-op: these SoCs have no software USB
+	  role switch.
 
 config BR2_PACKAGE_THINGINO_SYSTEM_USB_ROLE
 	default y
@@ -49,6 +65,18 @@ config BR2_PACKAGE_THINGINO_SYSTEM_SWAP
 	depends on BR2_PACKAGE_THINGINO_SYSTEM
 	help
 	  Enables swap support.
+
+config BR2_PACKAGE_THINGINO_SYSTEM_ZRAM
+	bool "zram swap"
+	default y if KERNEL_VERSION_7
+	depends on BR2_PACKAGE_THINGINO_SYSTEM
+	help
+	  A compressed swap in RAM, half of MemTotal by default. When memory
+	  runs out the camera compresses idle pages instead of evicting the
+	  code of running programs and re-reading it from flash over and over.
+	  Needs a kernel with CONFIG_ZRAM; the init script does nothing
+	  without it. Turn it off with "zram": {"enabled": false} in
+	  /etc/thingino.json, or size it with "size_mb".
 
 config BR2_PACKAGE_THINGINO_SYSTEM_SENSOR_UTILS
 	default y

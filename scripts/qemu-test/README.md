@@ -40,7 +40,18 @@ For development rather than a suite run, `scripts/qemu-dev`
 (`qemutest/dev.py`) keeps an image running in the background and drives
 it one command at a time: shell commands over SSH or the serial console,
 file copies, the boot log, reboots, U-Boot. See
-[`docs/dev/qemu.md`](../../docs/dev/qemu.md).
+[`docs/dev/qemu.md`](../../docs/dev/qemu.md). It is also where a real
+camera's image gets its own Wi-Fi chip (`--wifi`) and an SD card
+(`--sd`; QEMU wires the slot's card-detect switch itself from
+ingenic-0.7.36 on); the suites here put no card in.
+
+`make-pin-tables.py INGENIC_DOCS_DIR [SOC ...]` writes
+`qemutest/pins/<soc>.json`, the pin function names `qemu-dev gpio`
+shows, from the ingenic-docs repository. The function numbers a
+datasheet leaves out come from its `KERNEL` table: what the vendor
+kernels select and, for the T21's and T30's PWM pads, what was measured
+on the chips, which is also what QEMU has from ingenic-0.7.36 on (the
+T21's PWM6 is PC15's function 1).
 
 Requirements: `dnsmasq` and `tcpdump` installed, `npm ci` in this
 directory plus `npx playwright install chromium` for the browser tests,
@@ -105,7 +116,7 @@ run.sh            exec harness.py --profile <name>
     onvif_client  SOAP + WS-UsernameToken               ──► onvif_simple_server
     usbpc         a host on the USB cable: DHCP, DNS    ──► usb0
     playwright    manifest-driven chromium scenarios    ──► uhttpd
-    suites/       common, wifi, net, onvif, webui, usb
+    suites/       common, wifi, net, onvif, webui, usb, webcam
     plan          the ordered suite table
     results       the ordered check list and its contract
     report        report.html with screenshots
@@ -120,6 +131,13 @@ a slirp on the hub forwards host ports 19180 (HTTP) and 19122 (SSH) to
 the camera's usb0, and in server mode `usbpc` is a second host on the hub
 that takes a lease from the camera's udhcpd and queries its dnsd. A
 client-mode camera leases `10.0.3.15` from that slirp instead. No root.
+
+The webcam profile (`qemu_t31x_webcam`, capability `usb_webcam`) cables
+the port to the fork's `dwc2-uvc-host` instead, a PC with a UVC driver:
+it streams MJPEG and then H.264 from g_webcam and rwc and saves 20 frames
+of each, and the `webcam` suite decodes them with ffmpeg and compares them
+with the pictures the encoder stream tap saw. It needs QEMU
+ingenic-0.7.12.
 
 ## Adding a suite
 
