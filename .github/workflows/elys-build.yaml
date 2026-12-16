@@ -2,7 +2,7 @@ name: Build and publish
 
 on:
   workflow_dispatch:
-  workflow_call:
+    branches: [ "*" ]  
 
 permissions: write-all
 
