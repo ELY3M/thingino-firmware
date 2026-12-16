@@ -27,10 +27,26 @@ jobs:
       - name: Build for camv4
         run: |
           make CAMERA=wyze_cam4_t41nq_os04d10_atbm6062s
+
+      - name: Build for floodlight
+        run: |
+          make CAMERA=wyze_camfl1_t31x_gc2053_atbm6031
+
+      - name: Build for sonoff b1p
+        run: |
+          make CAMERA=sonoff_b1p_t23n_sc2336_atbm6012bx
+          
+      - name: Build for pan camera
+        run: |
+          make CAMERA=wyze_campan2_t31x_gc2053_atbm6031          
+          
+      - name: Build for wuuk camera
+        run: |
+          make CAMERA=wuuk_y0310_t31x_sc401ai_ssv6158
           
       - name: test
         run: |
-          ls -la output/
+          ls -la output/elys/*/images/*.bin
           ls -la output/elys/wyze_cam4_t41nq_os04d10_atbm6062s-4.4.94-uclibc/images/ 
 
       - name: get date/date 
