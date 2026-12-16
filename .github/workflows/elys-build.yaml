@@ -28,6 +28,6 @@ jobs:
           make CAMERA=wyze_cam4_t41nq_os04d10_atbm6062s
           
       - name: test
-         run: |
-           ls -la output/wyze_cam4_t41nq_os04d10_atbm6062s         
+        run: |
+          ls -la output/wyze_cam4_t41nq_os04d10_atbm6062s         
 
