@@ -30,5 +30,23 @@ jobs:
           
       - name: test
         run: |
-          ls -la output/wyze_cam4_t41nq_os04d10_atbm6062s         
+          ls -la output/
+          ls -la output/elys/wyze_cam4_t41nq_os04d10_atbm6062s-4.4.94-uclibc/images/ 
+
+      - name: get date/date 
+        env:
+         TZ: "America/Chicago"
+        run: | 
+          echo "NOW=$(date +'%m-%d-%Y-%I.%M.%S.%p')" >> $GITHUB_ENV
+          
+          
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.NOW }}
+          prerelease: false
+          draft: false
+          body: ${{ github.event.head_commit.message }}
+          files: output/elys/wyze_cam4_t41nq_os04d10_atbm6062s-4.4.94-uclibc/images/thingino-wyze_cam4_t41nq_os04d10_atbm6062s.bin
+          name: "Bin Release ${{ env.NOW }}"           
 
