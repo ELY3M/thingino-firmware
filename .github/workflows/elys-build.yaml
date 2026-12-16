@@ -1,10 +1,6 @@
 name: Build and publish
 
 on:
-  push:
-    branches: [ "*" ]
-  pull_request:
-    branches: [ "*" ]
   workflow_dispatch:
   workflow_call:
 
@@ -46,8 +42,7 @@ jobs:
           
       - name: test
         run: |
-          ls -la output/elys/*/images/*.bin
-          ls -la output/elys/wyze_cam4_t41nq_os04d10_atbm6062s-4.4.94-uclibc/images/ 
+          ls -la output/elys/*/images/thingino-*.bin
 
       - name: get date/date 
         env:
@@ -63,6 +58,6 @@ jobs:
           prerelease: false
           draft: false
           body: ${{ github.event.head_commit.message }}
-          files: output/elys/wyze_cam4_t41nq_os04d10_atbm6062s-4.4.94-uclibc/images/thingino-wyze_cam4_t41nq_os04d10_atbm6062s.bin
+          files: output/elys/*/images/thingino-*.bin
           name: "Bin Release ${{ env.NOW }}"           
 
