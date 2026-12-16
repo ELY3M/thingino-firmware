@@ -200,7 +200,7 @@ before editing. Use `make rebuild-<pkg>` after changing overrides.
 
 ## Style / pre-commit
 
-- `package/thingino-webui/files/www/a/*.js` → formatted with **Prettier**.
+- `package/*/files/www/*.js` (minus `vendor*/`) → formatted with **Prettier** (pinned 3.10.2).
 - Staged `/bin/sh` scripts → formatted with **shfmt** (`shfmt -w -i 0 -ci`).
 - Staged camera defconfigs → sorted with **`scripts/sort_defconfig.py`**
   (see `docs/dev/pre-commit-hooks.md` for the sort rules).
@@ -298,6 +298,13 @@ git config user.name && git config user.email
 Always supply `Signed-off-by:` matching the git config when creating patches.
 
 ## Work procedures
+
+- **Reviewing a PR?** Start with
+  [docs/dev/reviewing-prs.md](docs/dev/reviewing-prs.md). It covers the checks
+  that get skipped: confirm the PR is still open and its head has not moved,
+  diff against its own base branch, respect each file's real shebang, and
+  assert where new files live (`overlay/` is every build, `package/<pkg>/files/`
+  is one package).
 
 - **Never delete files irreversibly.** Files that need to be removed from the
   build should be handled in one of these ways (in order of preference):

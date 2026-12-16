@@ -208,6 +208,17 @@ define THINGINO_RAPTOR_INSTALL_TARGET_CMDS
 	# WebUI plugin (streamer pages, audio, save/restart CGIs)
 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/raptor.webui.json \
 		$(TARGET_DIR)/var/www/a/plugins/raptor.webui.json
+	# Detection: its preview feed comes with rvd's IVS; the Detection page
+	# and the overlay's drawer (detect-overlay.js) are thingino-detect's.
+	if [ "$(BR2_PACKAGE_THINGINO_RAPTOR_IVS_DETECT)" = "y" ] && \
+		[ "$(BR2_PACKAGE_THINGINO_DETECT)" = "y" ]; then \
+		$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/raptor-detect.webui.json \
+			$(TARGET_DIR)/var/www/a/plugins/raptor-detect.webui.json; \
+		$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/preview-detect.js \
+			$(TARGET_DIR)/var/www/a/preview-detect.js; \
+		$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/www/x/json-detect.cgi \
+			$(TARGET_DIR)/var/www/x/json-detect.cgi; \
+	fi
 	if [ "$(BR2_PACKAGE_THINGINO_RAPTOR_WEBTORRENT)" = "y" ]; then \
 		$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/raptor-webtorrent.webui.json \
 			$(TARGET_DIR)/var/www/a/plugins/raptor-webtorrent.webui.json; \
@@ -218,6 +229,8 @@ define THINGINO_RAPTOR_INSTALL_TARGET_CMDS
 		$(TARGET_DIR)/var/www/config-privacy.html
 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/privacy-screen.js \
 		$(TARGET_DIR)/var/www/a/privacy-screen.js
+	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/S00cfg-sync \
+		$(TARGET_DIR)/etc/init.d/S00cfg-sync
 	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/S33raptor-privacy \
 		$(TARGET_DIR)/etc/init.d/S33raptor-privacy
 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/streamer-image.html \
@@ -244,6 +257,8 @@ define THINGINO_RAPTOR_INSTALL_TARGET_CMDS
 		$(TARGET_DIR)/var/www/a/streamer-config.js
 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/streamer-choices.js \
 		$(TARGET_DIR)/var/www/a/streamer-choices.js
+	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/streamer-memory.js \
+		$(TARGET_DIR)/var/www/a/streamer-memory.js
 	$(call THINGINO_RAPTOR_INSTALL_STREAM_CHOICES)
 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/streamer-osd.js \
 		$(TARGET_DIR)/var/www/a/streamer-osd.js
@@ -345,6 +360,10 @@ define THINGINO_RAPTOR_INSTALL_TARGET_CMDS
 		$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/S32raptor-motion \
 			$(TARGET_DIR)/etc/init.d/S32raptor-motion; \
 		ln -sf raptor-motion $(TARGET_DIR)/usr/sbin/motion; \
+		$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/motion-white-light \
+			$(TARGET_DIR)/usr/sbin/motion-white-light; \
+		$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/S33motion-white-light \
+			$(TARGET_DIR)/etc/init.d/S33motion-white-light; \
 	fi
 
 

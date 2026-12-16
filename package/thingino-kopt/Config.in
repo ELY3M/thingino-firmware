@@ -12,6 +12,14 @@ config BR2_PACKAGE_THINGINO_KOPT_ADC
 	help
 	  Enable ADC (Analog to Digital) support
 
+config BR2_PACKAGE_THINGINO_KOPT_THERMAL
+	bool "On-die temperature sensor as a thermal zone"
+	depends on BR2_PACKAGE_THINGINO_KOPT_ADC && KERNEL_VERSION_7
+	help
+	  Builds the thermal core and the generic ADC thermal sensor, so the
+	  SADC's temperature channel (T32, T33) shows up as a thermal zone in
+	  /sys/class/thermal and as a hwmon temp1_input.
+
 config BR2_PACKAGE_THINGINO_KOPT_CIFS
 	bool "CIFS"
 	depends on BR2_PACKAGE_THINGINO_KOPT
@@ -106,6 +114,22 @@ config BR2_THINGINO_LED_V_ACTIVE_LOW
 	bool "Violet LED active low"
 	help
 	  Invert the violet LED output logic.
+
+config BR2_PACKAGE_THINGINO_KOPT_CRYPTO_HW
+	bool "Hardware crypto engines"
+	depends on BR2_PACKAGE_THINGINO_KOPT && KERNEL_VERSION_7
+	help
+	  Builds the kernel crypto API and the drivers for the SoC's hash,
+	  AES and DES engines, so that they show up in /proc/crypto and are
+	  used through the kernel API and AF_ALG.
+
+config BR2_PACKAGE_THINGINO_KOPT_CRYPTO_SELFTESTS
+	bool "Crypto self-tests at registration"
+	depends on BR2_PACKAGE_THINGINO_KOPT_CRYPTO_HW
+	help
+	  Runs the kernel's algorithm self-tests, the full set, when each
+	  crypto driver registers. A failing driver is reported in dmesg and
+	  its algorithms are left unusable. Development aid, costs boot time.
 
 endmenu
 
@@ -371,6 +395,8 @@ config BR2_PACKAGE_THINGINO_KOPT_DWC2_OTG
 	select BR2_PACKAGE_USBNET_CDC_ETHER
 	select BR2_PACKAGE_USBNET_CDC_NCM
 	select BR2_PACKAGE_USBNET_ASIX
+	select BR2_PACKAGE_USBNET_ASIX_179_178A
+	select BR2_PACKAGE_USBNET_R8152
 	help
 	  Host mode: attach a USB device to the camera (e.g. via an OTG
 	  adapter) - USB-Ethernet, storage, etc. Enables the usbnet drivers.
@@ -382,6 +408,8 @@ config BR2_PACKAGE_THINGINO_KOPT_DWC2_DUAL_ROLE
 	select BR2_PACKAGE_USBNET_CDC_ETHER
 	select BR2_PACKAGE_USBNET_CDC_NCM
 	select BR2_PACKAGE_USBNET_ASIX
+	select BR2_PACKAGE_USBNET_ASIX_179_178A
+	select BR2_PACKAGE_USBNET_R8152
 	help
 	  Dual-role + USB gadget stack, for cameras that themselves act as a
 	  USB device - UVC webcam or usb-direct network (NCM). Only needed
@@ -495,5 +523,21 @@ config BR2_PACKAGE_THINGINO_KOPT_DMIC
 	depends on BR2_PACKAGE_THINGINO_KOPT && KERNEL_VERSION_3
 	help
 	  Enables I2S DMIC (Digital Microphone) support.
+
+config BR2_PACKAGE_THINGINO_KOPT_CRYPTO_HW
+	bool "Hardware crypto engines"
+	depends on BR2_PACKAGE_THINGINO_KOPT && KERNEL_VERSION_7
+	help
+	  Builds the kernel crypto API and the drivers for the SoC's hash,
+	  AES and DES engines, so that they show up in /proc/crypto and are
+	  used through the kernel API and AF_ALG.
+
+config BR2_PACKAGE_THINGINO_KOPT_CRYPTO_SELFTESTS
+	bool "Crypto self-tests at registration"
+	depends on BR2_PACKAGE_THINGINO_KOPT_CRYPTO_HW
+	help
+	  Runs the kernel's algorithm self-tests, the full set, when each
+	  crypto driver registers. A failing driver is reported in dmesg and
+	  its algorithms are left unusable. Development aid, costs boot time.
 
 endmenu

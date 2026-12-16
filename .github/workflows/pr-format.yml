@@ -6,8 +6,8 @@ name: pr-format
 #
 #   * do-not-edit manifest      scripts/check-do-not-edit.sh
 #   * /bin/sh formatting        shfmt -d -i 0 -ci  (files with #!/bin/sh)
-#   * shell lint                shellcheck -x      (files with #!/bin/sh|bash)
-#   * webui JS formatting       prettier --check   (package/thingino-webui/files/www/a/*.js)
+#   * shell lint                shellcheck -x      (files whose shebang runs sh/bash)
+#   * webui JS formatting       prettier --check   (package/*/files/www/a/*.js)
 #   * defconfig sort            scripts/sort_defconfig.py --check
 #   * webui plugin manifests    scripts/check-plugins.sh
 #
@@ -27,6 +27,7 @@ concurrency:
 env:
   SHFMT_VERSION: 3.13.1
   SHELLCHECK_VERSION: 0.11.0
+  PRETTIER_VERSION: 3.10.2
 
 jobs:
   format:
@@ -142,7 +143,12 @@ jobs:
           failed=0
           while IFS= read -r file; do
             [ -f "$file" ] || continue
-            if head -1 "$file" | grep -qE '^#!.*/(ba)?sh'; then
+            # The interpreter is the last word of the shebang, so this also
+            # matches '#!/tmp/busybox sh' and '#!/usr/bin/env bash', which a
+            # fixed '.*/sh' pattern misses.
+            if head -1 "$file" | sed -e 's/^#![[:space:]]*//' \
+                -e 's/[[:space:]][-][^[:space:]]*$//' \
+                -e 's/.*[[:space:]]//' -e 's|.*/||' | grep -qE '^(ba)?sh$'; then
               if ! shellcheck -x "$file"; then
                 failed=1
               fi
@@ -162,13 +168,16 @@ jobs:
           while IFS= read -r file; do
             [ -f "$file" ] || continue
             case "$file" in
-              package/thingino-webui/files/www/a/*.js)
-                npx --yes prettier --check "$file" || failed=1
+              # Vendored assets ship minified; a shell pattern's * crosses
+              # directory separators, so exclude them explicitly.
+              package/*/files/www/a/vendor*/*) ;;
+              package/*/files/www/*.js)
+                npx --yes prettier@${PRETTIER_VERSION} --check "$file" || failed=1
                 ;;
             esac
           done < /tmp/changed-files-format.txt
           if [ "$failed" -eq 1 ]; then
-            echo "Run 'npx --yes prettier --write <file>' to fix."
+            echo "Run 'npx --yes prettier@${PRETTIER_VERSION} --write <file>' to fix."
             exit 1
           fi
           echo "Changed webui JavaScript files are Prettier-formatted."

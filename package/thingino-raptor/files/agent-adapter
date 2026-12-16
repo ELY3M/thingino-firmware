@@ -4,6 +4,10 @@
 AGENT_CONFIG="${AGENT_CONFIG:-/etc/raptor.conf}"
 THINGINO_AGENT_SEND2_CONFIG="${THINGINO_AGENT_SEND2_CONFIG:-/etc/send2.json}"
 AGENT_PRIVACY_STATE="${AGENT_PRIVACY_STATE:-/run/agent/raptor-privacy}"
+AGENT_CMDLINE="${AGENT_CMDLINE:-/proc/cmdline}"
+AGENT_RMEM_INFO="${AGENT_RMEM_INFO:-/tmp/alloc_manager_info}"
+AGENT_MMA_DIR="${AGENT_MMA_DIR:-/proc/mi_modules/mi_sys_mma}"
+AGENT_UPTIME="${AGENT_UPTIME:-/proc/uptime}"
 
 # Per-invocation temp files are keyed by AGENT_TMP_ID (see agent_cache_refresh).
 AGENT_TMP_ID=$$
@@ -145,6 +149,38 @@ agent_config_file_bool() {
 	esac
 }
 
+# The start-only keys from the file, read once per build; subshells inherit it.
+# Only these keys: a lookup that finds nothing scans the whole string.
+agent_config_file_preload() {
+	AGENT_FILE_CONF=$AGENT_NL$(awk '
+		{ line = $0; sub(/#.*/, "", line); gsub(/[ \t\r"]/, "", line) }
+		substr(line, 1, 1) == "[" { s = substr(line, 2, length(line) - 2); next }
+		(i = index(line, "=")) > 1 {
+			k = substr(line, 1, i - 1)
+			if ((s ~ /^stream[0-9]$/ && (k == "nr_vbs" || k == "profile")) ||
+				(s == "rtsp" && k ~ /^endpoint_/) ||
+				(s == "audio" && k == "enabled") || (s == "motion" && k == "cooldown_sec"))
+				print s " " line
+		}' "$AGENT_CONFIG" 2>/dev/null)$AGENT_NL
+}
+
+# A key the daemons read only at start, as the config model reports it: the
+# file's value, which the next start uses, else the running daemon's.
+agent_config_staged_get() {
+	if [ -n "${AGENT_FILE_CONF+x}" ]; then
+		_staged=${AGENT_FILE_CONF#*"$AGENT_NL$1 $2="}
+		if [ "$_staged" = "$AGENT_FILE_CONF" ]; then
+			_staged=
+		else
+			_staged=${_staged%%"$AGENT_NL"*}
+		fi
+	else
+		_staged=$(agent_config_file_value "$1" "$2")
+	fi
+	[ -n "$_staged" ] || _staged=$(agent_config_get "$1" "$2")
+	printf '%s' "$_staged"
+}
+
 agent_config_set() {
 	section=$1
 	key=$2
@@ -268,6 +304,16 @@ agent_cached() {
 		return 0
 	fi
 	"$@"
+}
+
+# Same path as heartbeat-lib.sh's THINGINO_STREAMER_RESTART_FLAG. Every reply
+# naming "streaming" in restart_required comes from here, or the notice flickers.
+AGENT_STREAMER_RESTART_FLAG=${AGENT_STREAMER_RESTART_FLAG:-/tmp/streamer-restart.txt}
+
+agent_print_setting_restart() {
+	touch "$AGENT_STREAMER_RESTART_FLAG"
+	printf '{"status":"accepted","applied":[],"staged":["settings.%s"],"restart_required":["streaming"],"resource":{"%s":%s}}\n' \
+		"$(agent_setting_path_label "$1")" "$2" "$(agent_json_value_or "$3" null)"
 }
 
 agent_ctl() {
@@ -740,6 +786,154 @@ agent_motion_set_enabled() {
 	return 0
 }
 
+agent_ivs_running() {
+	case "$(raptorctl rvd ivs-status 2>/dev/null)" in
+		*'"active":true'* | *'"active": true'*) return 0 ;;
+	esac
+	return 1
+}
+
+agent_motion_algorithms() {
+	_ma='"move","base_move"'
+	[ -e /usr/lib/libpersonDet_inf.so ] && _ma="$_ma,\"persondet\""
+	[ -e /usr/lib/libjzdl.m.so ] && _ma="$_ma,\"yolo\""
+	printf '[%s]' "$_ma"
+}
+
+AGENT_MOTION_MODEL_DIR=/usr/share/models
+AGENT_MOTION_MODEL_DEFAULT=/usr/share/models/magik_model_yolov5.bin
+
+agent_motion_models() {
+	_mm=
+	for _mf in "$AGENT_MOTION_MODEL_DIR"/*.bin; do
+		case "$_mf" in *[!A-Za-z0-9_./-]*) continue ;; esac
+		[ -f "$_mf" ] || continue
+		_mm="$_mm${_mm:+,}\"$_mf\""
+	done
+	printf '[%s]' "$_mm"
+}
+
+agent_motion_model_found() {
+	_mp=$(agent_motion_conf model)
+	_mp=${_mp:-$AGENT_MOTION_MODEL_DEFAULT}
+	[ -f "$_mp" ] && printf '%s' "$_mp"
+	return 0
+}
+
+agent_set_motion_int() {
+	value=$(agent_setting_value "$2" "$3") || return 1
+	case "$value" in
+		'' | *[!0-9]*) value=x ;;
+		*) [ ${#value} -le 6 ] && [ "$value" -ge "$5" ] && [ "$value" -le "$6" ] || value=x ;;
+	esac
+	[ "$value" != x ] || {
+		echo "$3 must be $5-$6" >&2
+		return 1
+	}
+	agent_config_set motion "$4" "$value" || return 1
+	agent_config_save
+	agent_print_setting_restart "$1" "$3" "$value"
+}
+
+# rod's own "detect" element, declared in raptor.conf once the boxes are switched off
+agent_motion_draw_boxes() {
+	agent_config_file_bool osd.detect visible true
+}
+
+agent_motion_set_draw_boxes() {
+	if [ "$1" = false ] || [ -n "$(agent_config_file_value osd.detect type)" ]; then
+		agent_osd_ensure_section osd.detect || return 1
+		agent_config_set osd.detect visible "$1" || return 1
+		agent_config_save
+	fi
+	if [ "$1" = true ]; then
+		agent_ctl rod show-element detect >/dev/null 2>&1 || true
+	else
+		agent_ctl rod hide-element detect >/dev/null 2>&1 || true
+	fi
+}
+
+# <model>.txt beside the model, else the COCO names of the public models
+AGENT_MOTION_COCO='person,bicycle,car,motorcycle,airplane,bus,train,truck,boat,traffic light,fire hydrant,stop sign,parking meter,bench,bird,cat,dog,horse,sheep,cow,elephant,bear,zebra,giraffe,backpack,umbrella,handbag,tie,suitcase,frisbee,skis,snowboard,sports ball,kite,baseball bat,baseball glove,skateboard,surfboard,tennis racket,bottle,wine glass,cup,fork,knife,spoon,bowl,banana,apple,sandwich,orange,broccoli,carrot,hot dog,pizza,donut,cake,chair,couch,potted plant,bed,dining table,toilet,tv,laptop,mouse,remote,keyboard,cell phone,microwave,oven,toaster,sink,refrigerator,book,clock,vase,scissors,teddy bear,hair drier,toothbrush'
+
+agent_motion_labels() {
+	_ml=$(agent_motion_conf model)
+	_ml=${_ml:-$AGENT_MOTION_MODEL_DEFAULT}
+	_ml=${_ml%.bin}.txt
+	_mo=
+	_mn=0
+	if [ -f "$_ml" ]; then
+		while IFS= read -r _mline || [ -n "$_mline" ]; do
+			_mline=$(printf '%s' "$_mline" | tr -cd 'A-Za-z0-9 _-')
+			[ -n "$_mline" ] || continue
+			_mo="$_mo${_mo:+,}\"$_mline\""
+			_mn=$((_mn + 1))
+			[ "$_mn" -ge 80 ] && break
+		done <"$_ml"
+	else
+		_mc=$(agent_motion_int num_classes 4)
+		_mold=$IFS
+		IFS=,
+		for _mline in $AGENT_MOTION_COCO; do
+			[ "$_mn" -ge "$_mc" ] && break
+			_mo="$_mo${_mo:+,}\"$_mline\""
+			_mn=$((_mn + 1))
+		done
+		IFS=$_mold
+	fi
+	printf '[%s]' "$_mo"
+}
+
+# rmd answers config get from its copy of [motion], read at its start: read the file
+agent_motion_conf_load() {
+	_mconf=$(awk '
+		{ line = $0; sub(/#.*/, "", line); gsub(/[ \t\r"]/, "", line) }
+		substr(line, 1, 1) == "[" { in_s = (line == "[motion]"); next }
+		in_s && index(line, "=") > 1 { print line }' "$AGENT_CONFIG" 2>/dev/null)
+}
+
+agent_motion_conf() {
+	[ -n "${_mconf+x}" ] || {
+		agent_config_file_value motion "$1"
+		return 0
+	}
+	_mcv="$AGENT_NL$_mconf"
+	case "$_mcv" in
+		*"$AGENT_NL$1="*) ;;
+		*) return 0 ;;
+	esac
+	_mcv=${_mcv##*"$AGENT_NL$1="}
+	printf '%s' "${_mcv%%"$AGENT_NL"*}"
+}
+
+agent_motion_int() {
+	_mi=$(agent_motion_conf "$1")
+	case "$_mi" in
+		'' | *[!0-9]*) printf '%s' "$2" ;;
+		*) printf '%s' "$_mi" ;;
+	esac
+}
+
+agent_print_motion_settings() {
+	agent_motion_conf_load
+	case "$(agent_motion_conf enabled)" in
+		1 | [Tt][Rr][Uu][Ee] | [Yy][Ee][Ss] | [Oo][Nn]) printf '{"enabled":true,' ;;
+		*) printf '{"enabled":false,' ;;
+	esac
+	printf '"algorithm":%s,' "$(agent_json_string "$(agent_json_value_or "$(agent_motion_conf algorithm)" move)")"
+	printf '"sensitivity":%s,' "$(agent_motion_int sensitivity 3)"
+	printf '"cooldown_time":%s,' "$(agent_motion_int cooldown_sec 10)"
+	printf '"model":%s,' "$(agent_json_string "$(agent_json_value_or "$(agent_motion_conf model)" "$AGENT_MOTION_MODEL_DEFAULT")")"
+	printf '"num_classes":%s,' "$(agent_motion_int num_classes 4)"
+	printf '"conf_threshold":%s,' "$(agent_motion_int conf_threshold 40)"
+	printf '"nms_threshold":%s,' "$(agent_motion_int nms_threshold 50)"
+	printf '"detect_interval_ms":%s,' "$(agent_motion_int detect_interval_ms 0)"
+	printf '"draw_boxes":%s,' "$(agent_motion_draw_boxes)"
+	printf '"supported":true,"algorithms":%s,"models":%s,"model_found":%s,"labels":%s}\n' \
+		"$(agent_motion_algorithms)" "$(agent_motion_models)" \
+		"$(agent_json_string_or_null "$(agent_motion_model_found)")" "$(agent_motion_labels)"
+}
+
 agent_motion_active() {
 	status=$(agent_daemon_status rmd)
 	state=$(agent_json_string_field state "$status")
@@ -1040,7 +1234,15 @@ agent_stream_enabled() {
 	agent_config_bool "$(agent_stream_section "$stream_id")" enabled true
 }
 
+# agent_stream_audio_enabled [staged]: staged, the value the next start uses.
 agent_stream_audio_enabled() {
+	if [ "$1" = staged ]; then
+		case "$(agent_config_staged_get audio enabled | tr 'A-Z' 'a-z')" in
+			0 | false | no | off) printf 'false' ;;
+			*) printf 'true' ;;
+		esac
+		return 0
+	fi
 	agent_config_bool audio enabled true
 }
 
@@ -1052,7 +1254,7 @@ agent_stream_field() {
 
 agent_stream_nr_vbs() {
 	command -v raptorctl >/dev/null 2>&1 || return 0
-	value=$(agent_stream_field "$1" nr_vbs)
+	value=$(agent_config_staged_get "$(agent_stream_section "$1")" nr_vbs)
 	case "$value" in
 		[1-9]*)
 			printf '%s' "$value"
@@ -1105,6 +1307,7 @@ agent_rtsp_scheme() {
 	esac
 }
 
+# agent_rtsp_endpoint <stream> [staged]: staged, the value the next start uses.
 agent_rtsp_endpoint() {
 	stream_id=$1
 	case "$stream_id" in
@@ -1121,20 +1324,50 @@ agent_rtsp_endpoint() {
 			return 0
 			;;
 	esac
-	ep=$(agent_config_get rtsp "$key")
+	if [ "$2" = staged ]; then
+		ep=$(agent_config_staged_get rtsp "$key")
+	else
+		ep=$(agent_config_get rtsp "$key")
+	fi
 	[ -n "$ep" ] || ep=$def
 	printf '%s' "${ep#/}"
 }
 
+agent_urlencode() {
+	_value=$1
+	_out=
+	while [ -n "$_value" ]; do
+		_rest=${_value#?}
+		_c=${_value%"$_rest"}
+		case $_c in
+			[A-Za-z0-9._~-]) _out=$_out$_c ;;
+			*) _out=$_out$(printf '%%%02X' "'$_c") ;;
+		esac
+		_value=$_rest
+	done
+	printf '%s' "$_out"
+}
+
+agent_rtsp_userinfo() {
+	# rsd enables digest auth only when both are set; mirror that so the
+	# URL carries credentials exactly when the server requires them.
+	_user=$(agent_config_get rtsp username)
+	_pass=$(agent_config_get rtsp password)
+	[ -n "$_user" ] && [ -n "$_pass" ] || return 0
+	printf '%s:%s' "$(agent_urlencode "$_user")" "$(agent_urlencode "$_pass")"
+}
+
 agent_stream_rtsp_url() {
 	stream_id=$1
-	ip_addr=$(agent_network_ip)
-	[ -n "$ip_addr" ] || return 0
+	_host=$(agent_network_ip)
+	[ -n "$_host" ] || return 0
 	endpoint=$(agent_rtsp_endpoint "$stream_id")
 	[ -n "$endpoint" ] || return 0
+	_userinfo=$(agent_rtsp_userinfo)
+	[ -n "$_userinfo" ] && _host="$_userinfo@$_host"
 	printf '%s://%s:%s/%s' \
 		"$(agent_rtsp_scheme)" \
-		"$ip_addr" \
+		"$_host" \
 		"$(agent_rtsp_port)" \
 		"$endpoint"
 }
@@ -1323,7 +1556,7 @@ agent_print_stream_config() {
 	printf '{'
 	printf '"id":%s,' "$stream_id"
 	printf '"enabled":%s,' "$(agent_stream_enabled "$stream_id")"
-	printf '"audio_enabled":%s,' "$(agent_stream_audio_enabled)"
+	printf '"audio_enabled":%s,' "$(agent_stream_audio_enabled staged)"
 	_width=$(agent_stream_field "$stream_id" width)
 	[ -n "$_width" ] || _width=$(agent_runtime_stream_field "$stream_id" w)
 	printf '"width":'
@@ -1352,7 +1585,7 @@ agent_print_stream_config() {
 	printf '"buffers":'
 	agent_json_value_or "$(agent_stream_nr_vbs "$stream_id")" null
 	printf ','
-	_profile_raw=$(agent_stream_field "$stream_id" profile)
+	_profile_raw=$(agent_config_staged_get "$(agent_stream_section "$stream_id")" profile)
 	_profile_name=""
 	if [ -n "$_profile_raw" ]; then
 		_profile_name=$(agent_profile_to_name "$_profile_raw")
@@ -1369,7 +1602,7 @@ agent_print_stream_config() {
 		printf '"profile":null,'
 	fi
 	printf '"rtsp_endpoint":'
-	agent_json_string_or_null "$(agent_rtsp_endpoint "$stream_id")"
+	agent_json_string_or_null "$(agent_rtsp_endpoint "$stream_id" staged)"
 	printf ','
 	_format=$(agent_stream_format "$stream_id")
 	[ -n "$_format" ] || _format=$(agent_runtime_codec_name "$stream_id")
@@ -1535,6 +1768,128 @@ agent_print_runtime_system() {
 	printf '"memory_available_kib":%s,' "$_ma"
 	printf '"memory_used_kib":%s' "$_mu"
 	printf '}'
+}
+
+# KiB of rmem= and nmem= (<size>[KMG][@<base>]) on the kernel command line, "-" for one not set
+agent_cmdline_mem_kib() {
+	awk '
+	function kib(v,  u, n) {
+		sub(/@.*/, "", v)
+		u = toupper(substr(v, length(v)))
+		n = v + 0
+		if (u == "M") n *= 1024
+		else if (u == "G") n *= 1048576
+		else if (u != "K") n /= 1024
+		return n > 0 ? sprintf("%d", n) : "-"
+	}
+	{
+		r = "-"
+		m = "-"
+		for (i = 1; i <= NF; i++) {
+			if (index($i, "rmem=") == 1 && r == "-") r = kib(substr($i, 6))
+			else if (index($i, "nmem=") == 1 && m == "-") m = kib(substr($i, 6))
+		}
+		print r, m
+		exit
+	}' "$AGENT_CMDLINE" 2>/dev/null
+}
+
+# "holders":[...] from name/bytes pairs in h[], largest first
+AGENT_AWK_HOLDERS='
+function holders(h,  k, n, i, j, t, name, size) {
+	n = 0
+	for (k in h) { n++; name[n] = k; size[n] = h[k] }
+	for (i = 2; i <= n; i++)
+		for (j = i; j > 1 && (size[j] > size[j - 1] || (size[j] == size[j - 1] && name[j] < name[j - 1])); j--) {
+			t = size[j]; size[j] = size[j - 1]; size[j - 1] = t
+			t = name[j]; name[j] = name[j - 1]; name[j - 1] = t
+		}
+	printf "\"holders\":["
+	for (i = 1; i <= n; i++) {
+		t = name[i]
+		gsub(/["\\]/, "", t)
+		printf "%s{\"name\":\"%s\",\"kib\":%d}", (i > 1 ? "," : ""), t, size[i] / 1024 + 0.5
+	}
+	printf "]"
+}'
+
+# SigmaStar: the MI heap, and its users by module from mem_stat
+agent_mma_json() {
+	_mma_stat="$AGENT_MMA_DIR/mem_stat"
+	[ -r "$_mma_stat" ] || _mma_stat=
+	awk "$AGENT_AWK_HOLDERS"'
+	function hex(s,  i, c, n) {
+		n = 0
+		s = tolower(s)
+		for (i = 1; i <= length(s); i++) {
+			c = index("0123456789abcdef", substr(s, i, 1))
+			if (!c) break
+			n = n * 16 + c - 1
+		}
+		return n
+	}
+	FILENAME ~ /mma_heap_name0$/ && $1 == "mma_heap_name0" && NF == 4 && !seen { len = hex($3); avail = hex($4); seen = 1; next }
+	FILENAME ~ /mem_stat$/ && NF == 1 && $1 ~ /^mi_/ { mod = $1; next }
+	FILENAME ~ /mem_stat$/ && NF == 2 && $1 == "TotalSize" && mod != "" { h[mod] += hex($2); mod = ""; next }
+	END {
+		t = int(len / 1024)
+		u = int((len - avail) / 1024 + 0.5)
+		printf "\"total_kib\":%d,\"used_kib\":%d,\"free_kib\":%d,", t, u, t - u
+		holders(h)
+	}' "$AGENT_MMA_DIR/mma_heap_name0" $_mma_stat 2>/dev/null
+}
+
+# Ingenic: the blocks libimp reports holding, against rmem's size
+agent_rmem_json() {
+	awk -v total="$1" "$AGENT_AWK_HOLDERS"'
+	/^info->owner[ \t]*=/ { w = $0; sub(/^[^=]*=[ \t]*/, "", w); sub(/[ \t\r]+$/, "", w); next }
+	/^info->length[ \t]*=/ {
+		v = $0
+		sub(/^[^=]*=[ \t]*/, "", v)
+		if (v + 0 > 0) { h[w == "" ? "-" : w] += v + 0; used += v + 0 }
+		w = ""
+	}
+	END {
+		u = int(used / 1024 + 0.5)
+		f = total - u
+		if (u > 0) printf "\"used_kib\":%d,\"free_kib\":%d,", u, (f > 0 ? f : 0)
+		else printf "\"used_kib\":null,\"free_kib\":null,"
+		holders(h)
+	}' "$AGENT_RMEM_INFO" 2>/dev/null
+}
+
+# the dump's time, unless the clock was not yet set when it was written:
+# libimp writes it at the stream's start, which can come before NTP
+agent_rmem_updated() {
+	_vm_at=$(date -r "$AGENT_RMEM_INFO" +%s 2>/dev/null) || return 0
+	read -r _vm_up _ <"$AGENT_UPTIME" 2>/dev/null || return 0
+	[ "$_vm_at" -ge $(($(date +%s) - ${_vm_up%.*})) ] && printf '%s' "$_vm_at"
+}
+
+agent_print_video_memory() {
+	_vm=$(agent_cmdline_mem_kib)
+	_vm_rmem=${_vm%% *}
+	_vm_nna=${_vm#* }
+	[ "$_vm_rmem" = "-" ] && _vm_rmem=
+	[ "$_vm_nna" = "-" ] && _vm_nna=
+	if [ -r "$AGENT_MMA_DIR/mma_heap_name0" ]; then
+		printf '{"pool":"mma",'
+		agent_mma_json
+		printf ',"updated":null'
+	elif [ -n "$_vm_rmem" ] && [ -r "$AGENT_RMEM_INFO" ]; then
+		printf '{"pool":"rmem","total_kib":%s,' "$_vm_rmem"
+		agent_rmem_json "$_vm_rmem"
+		printf ',"updated":%s' "$(agent_json_value_or "$(agent_rmem_updated)" null)"
+	elif [ -n "$_vm_rmem" ]; then
+		printf '{"pool":"rmem","total_kib":%s,"used_kib":null,"free_kib":null,"holders":[],"updated":null' "$_vm_rmem"
+	else
+		printf '{"pool":null,"total_kib":null,"used_kib":null,"free_kib":null,"holders":[],"updated":null'
+	fi
+	if [ -n "$_vm_nna" ]; then
+		printf ',"nna":{"total_kib":%s}}' "$_vm_nna"
+	else
+		printf ',"nna":null}'
+	fi
 }
 
 agent_print_runtime_network() {
@@ -1740,6 +2095,11 @@ agent_get_events() {
 	done
 }
 
+agent_print_motion_capabilities() {
+	printf '{"enabled":true,"sensitivity":true,"cooldown_time":true,"algorithms":%s,"models":%s}' \
+		"$(agent_motion_algorithms)" "$(agent_motion_models)"
+}
+
 agent_get_capabilities() {
 	group=${1:-all}
 	case "$group" in
@@ -1747,7 +2107,7 @@ agent_get_capabilities() {
 			printf '{'
 			printf '"backend":{"name":"raptor"},'
 			printf '"image":{"brightness":true,"contrast":true,"saturation":true,"sharpness":true,"anti_flicker":true,"hflip":true,"vflip":true},'
-			printf '"motion":{"enabled":true,"sensitivity":true,"cooldown_time":true},'
+			printf '"motion":%s,' "$(agent_print_motion_capabilities)"
 			printf '"daynight":{"enabled":%s,"force_mode":%s,"modes":["auto","day","night"]},' \
 				"$(agent_json_bool "$(agent_has_daynight)")" \
 				"$(agent_json_bool "$(agent_has_daynight)")"
@@ -1768,7 +2128,8 @@ agent_get_capabilities() {
 			printf '{"brightness":true,"contrast":true,"saturation":true,"sharpness":true,"anti_flicker":true,"hflip":true,"vflip":true}\n'
 			;;
 		motion)
-			printf '{"enabled":true,"sensitivity":true,"cooldown_time":true}\n'
+			agent_print_motion_capabilities
+			printf '\n'
 			;;
 		daynight)
 			printf '{"enabled":%s,"force_mode":%s,"modes":["auto","day","night"]}\n' \
@@ -1826,6 +2187,7 @@ agent_get_runtime_live() {
 			# per build and served from these AGENT_MEMO_* variables, which
 			# subshells inherit.
 			agent_config_preload recording stream0 stream1 rtsp ircut audio motion
+			agent_config_file_preload
 			AGENT_MEMO_STORAGE_PATH=$(agent_storage_path)
 			AGENT_MEMO_RMR_STATUS=$(agent_daemon_status rmr)
 			AGENT_MEMO_MOUNTED=$(agent_storage_is_mounted)
@@ -1856,6 +2218,10 @@ agent_get_runtime_live() {
 			;;
 		system)
 			agent_print_runtime_system
+			printf '\n'
+			;;
+		video-memory)
+			agent_print_video_memory
 			printf '\n'
 			;;
 		network)
@@ -1975,6 +2341,7 @@ agent_get_config_live() {
 	command -v raptorctl >/dev/null 2>&1 &&
 		agent_config_preload image sensor motion ircut recording audio rtsp \
 			stream0 stream1 osd osd.logo osd.timestamp osd.uptime osd.camera
+	agent_config_file_preload
 	agent_print_config
 }
 
@@ -2353,6 +2720,7 @@ agent_osd_ensure_section() {
 	case "$section" in
 		osd.timestamp | osd.uptime | osd.camera | osd.privacy) required='type template position' ;;
 		osd.logo) required='type path width height position' ;;
+		osd.detect) required='type position sub_only' ;;
 		*) return 0 ;;
 	esac
 	section_dump=$(raptorctl config get "$section" 2>/dev/null || true)
@@ -2376,6 +2744,9 @@ agent_osd_ensure_section() {
 			;;
 		osd.logo)
 			set -- type image visible false path /usr/share/images/thingino_100x30.bgra width 100 height 30 position bottom_right
+			;;
+		osd.detect)
+			set -- type overlay visible true position 0,0 sub_only true
 			;;
 	esac
 	osd_section=$section
@@ -2737,10 +3108,37 @@ agent_get_setting() {
 			agent_print_setting_leaf enabled "$(agent_motion_enabled)"
 			;;
 		motion/sensitivity)
-			agent_print_setting_leaf sensitivity "$(agent_json_value_or "$(agent_config_get motion sensitivity)" null)"
+			agent_print_setting_leaf sensitivity "$(agent_json_value_or "$(agent_motion_conf sensitivity)" null)"
 			;;
 		motion/cooldown-time)
-			agent_print_setting_leaf cooldown_time "$(agent_json_value_or "$(agent_config_get motion cooldown_sec)" null)"
+			agent_print_setting_leaf cooldown_time "$(agent_json_value_or "$(agent_config_staged_get motion cooldown_sec)" null)"
+			;;
+		motion)
+			agent_cached settings-motion 10 60 agent_print_motion_settings
+			;;
+		motion/algorithm)
+			agent_print_setting_leaf algorithm "$(agent_json_string "$(agent_json_value_or "$(agent_motion_conf algorithm)" move)")"
+			;;
+		motion/model)
+			agent_print_setting_leaf model "$(agent_json_string "$(agent_json_value_or "$(agent_motion_conf model)" "$AGENT_MOTION_MODEL_DEFAULT")")"
+			;;
+		motion/num-classes)
+			agent_print_setting_leaf num_classes "$(agent_motion_int num_classes 4)"
+			;;
+		motion/conf-threshold)
+			agent_print_setting_leaf conf_threshold "$(agent_motion_int conf_threshold 40)"
+			;;
+		motion/nms-threshold)
+			agent_print_setting_leaf nms_threshold "$(agent_motion_int nms_threshold 50)"
+			;;
+		motion/detect-interval-ms)
+			agent_print_setting_leaf detect_interval_ms "$(agent_motion_int detect_interval_ms 0)"
+			;;
+		motion/draw-boxes)
+			agent_print_setting_leaf draw_boxes "$(agent_motion_draw_boxes)"
+			;;
+		motion/labels)
+			agent_print_setting_leaf labels "$(agent_motion_labels)"
 			;;
 		motion/outputs/send2/*)
 			service=${path#motion/outputs/send2/}
@@ -2777,7 +3175,7 @@ agent_get_setting() {
 			agent_print_setting_leaf enabled "$(agent_stream_enabled "$stream_id")"
 			;;
 		streams/[01]/audio-enabled)
-			agent_print_setting_leaf audio_enabled "$(agent_stream_audio_enabled)"
+			agent_print_setting_leaf audio_enabled "$(agent_stream_audio_enabled staged)"
 			;;
 		streams/[01]/width)
 			stream_id=${path#streams/}
@@ -2812,7 +3210,7 @@ agent_get_setting() {
 		streams/[01]/profile)
 			stream_id=${path#streams/}
 			stream_id=${stream_id%/profile}
-			_profile_raw=$(agent_stream_field "$stream_id" profile)
+			_profile_raw=$(agent_config_staged_get "$(agent_stream_section "$stream_id")" profile)
 			if [ -n "$_profile_raw" ]; then
 				printf '{"profile":%s}\n' "$(agent_json_string "$(agent_profile_to_name "$_profile_raw")")"
 			else
@@ -2822,7 +3220,7 @@ agent_get_setting() {
 		streams/[01]/rtsp-endpoint)
 			stream_id=${path#streams/}
 			stream_id=${stream_id%/rtsp-endpoint}
-			printf '{"rtsp_endpoint":%s}\n' "$(agent_json_string_or_null "$(agent_rtsp_endpoint "$stream_id")")"
+			printf '{"rtsp_endpoint":%s}\n' "$(agent_json_string_or_null "$(agent_rtsp_endpoint "$stream_id" staged)")"
 			;;
 		streams/[01]/format)
 			stream_id=${path#streams/}
@@ -3108,8 +3506,16 @@ agent_set_setting() {
 		motion/enabled)
 			value=$(agent_setting_value "$body_file" enabled) || return 1
 			agent_validate_bool "$value" || return 1
+			_was=$(agent_config_file_bool motion enabled false)
 			agent_motion_set_enabled "$value" || return 1
-			agent_print_setting_update "$path" enabled "$value"
+			# rvd builds or drops its IVS channel only at its start
+			_ivs=false
+			agent_ivs_running && _ivs=true
+			if [ "$value" != "$_was" ] && [ "$value" != "$_ivs" ]; then
+				agent_print_setting_restart "$path" enabled "$value"
+			else
+				agent_print_setting_update "$path" enabled "$value"
+			fi
 			;;
 		motion/sensitivity)
 			value=$(agent_setting_value "$body_file" sensitivity) || return 1
@@ -3124,7 +3530,75 @@ agent_set_setting() {
 			agent_validate_int "$value" || return 1
 			agent_config_set motion cooldown_sec "$value" || return 1
 			agent_config_save
-			agent_print_setting_update "$path" cooldown_time "$value"
+			# rmd reads its cooldown at start only and has no command to change
+			# it; a stopped rmd (motion off) reads it when it starts.
+			if pidof rmd >/dev/null 2>&1; then
+				agent_print_setting_restart "$path" cooldown_time "$value"
+			else
+				agent_print_setting_update "$path" cooldown_time "$value"
+			fi
+			;;
+		motion/algorithm)
+			value=$(agent_setting_value "$body_file" algorithm) || return 1
+			value=$(agent_unquote_string "$value")
+			case "$value" in
+				'' | *[!a-z_]*)
+					echo "unknown algorithm" >&2
+					return 1
+					;;
+			esac
+			case "$(agent_motion_algorithms)" in
+				*"\"$value\""*) ;;
+				*)
+					echo "algorithm '$value' is not installed on this camera" >&2
+					return 1
+					;;
+			esac
+			agent_config_set motion algorithm "$value" || return 1
+			agent_config_save
+			agent_print_setting_restart "$path" algorithm "$(agent_json_string "$value")"
+			;;
+		motion/model)
+			value=$(agent_setting_value "$body_file" model) || return 1
+			value=$(agent_unquote_string "$value")
+			case "$value" in
+				/*.bin) ;;
+				*)
+					echo "model must be the absolute path of a .bin file" >&2
+					return 1
+					;;
+			esac
+			case "$value" in
+				*[!A-Za-z0-9_./-]*)
+					echo "model path has characters that are not allowed" >&2
+					return 1
+					;;
+			esac
+			[ -f "$value" ] || {
+				echo "no such model file" >&2
+				return 1
+			}
+			agent_config_set motion model "$value" || return 1
+			agent_config_save
+			agent_print_setting_restart "$path" model "$(agent_json_string "$value")"
+			;;
+		motion/num-classes)
+			agent_set_motion_int "$path" "$body_file" num_classes num_classes 1 80
+			;;
+		motion/conf-threshold)
+			agent_set_motion_int "$path" "$body_file" conf_threshold conf_threshold 1 99
+			;;
+		motion/nms-threshold)
+			agent_set_motion_int "$path" "$body_file" nms_threshold nms_threshold 1 99
+			;;
+		motion/detect-interval-ms)
+			agent_set_motion_int "$path" "$body_file" detect_interval_ms detect_interval_ms 0 600000
+			;;
+		motion/draw-boxes)
+			value=$(agent_setting_value "$body_file" draw_boxes) || return 1
+			agent_validate_bool "$value" || return 1
+			agent_motion_set_draw_boxes "$value" || return 1
+			agent_print_setting_update "$path" draw_boxes "$value"
 			;;
 		motion/outputs/send2/*)
 			service=${path#motion/outputs/send2/}
@@ -3248,7 +3722,7 @@ agent_set_setting() {
 			agent_validate_bool "$value" || return 1
 			agent_config_set audio enabled "$value" || return 1
 			agent_config_save
-			agent_print_setting_update "$path" audio_enabled "$value"
+			agent_print_setting_restart "$path" audio_enabled "$value"
 			;;
 		streams/[01]/width)
 			stream_id=${path#streams/}
@@ -3312,7 +3786,7 @@ agent_set_setting() {
 			# Raptor maps buffers onto encoder VBS count; takes effect after streamer restart.
 			agent_config_set "$(agent_stream_section "$stream_id")" nr_vbs "$value" || return 1
 			agent_config_save
-			agent_print_setting_update "$path" buffers "$value"
+			agent_print_setting_restart "$path" buffers "$value"
 			;;
 		streams/[01]/profile)
 			stream_id=${path#streams/}
@@ -3323,7 +3797,7 @@ agent_set_setting() {
 			# Encoder profile is persisted; applies after streamer restart.
 			agent_config_set "$(agent_stream_section "$stream_id")" profile "$profile_int" || return 1
 			agent_config_save
-			agent_print_setting_update "$path" profile "$(agent_json_string "$profile_name")"
+			agent_print_setting_restart "$path" profile "$(agent_json_string "$profile_name")"
 			;;
 		streams/[01]/rtsp-endpoint)
 			stream_id=${path#streams/}
@@ -3345,7 +3819,7 @@ agent_set_setting() {
 			esac
 			agent_config_set rtsp "$key" "$value" || return 1
 			agent_config_save
-			agent_print_setting_update "$path" rtsp_endpoint "$(agent_json_string "$value")"
+			agent_print_setting_restart "$path" rtsp_endpoint "$(agent_json_string "$value")"
 			;;
 		streams/[01]/format)
 			stream_id=${path#streams/}

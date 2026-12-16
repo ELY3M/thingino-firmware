@@ -27,6 +27,15 @@
 #                   it is skipped. With MSC1 enabled the fragment also names
 #                   the hosts (aliases mmc0 = &msc0, mmc1 = &msc1) on a board
 #                   that does not, so the card slot stays mmcblk0.
+#   [usb]         - "0": the profile has no USB user (THINGINO_USES_USB), so &otg and
+#                   &otg_phy are set to disabled; nothing probes or autoloads.
+#   [usb-mode]    - "peripheral" (DWC2_DUAL_ROLE: the camera plugs into a host, as
+#                   a UVC webcam or usb-direct network): the generic board's
+#                   &otg gets dr_mode = "peripheral". The generic board is
+#                   host-only, and the Ingenic PHYs have no ID or VBUS input
+#                   wired to the controller on the camera boards, so "otg"
+#                   would never see a valid B session; only a fixed dr_mode
+#                   lets dwc2 tell the PHY to force it (phy_set_mode).
 #   gpio.mmc_power - the SD slot supply, as a regulator-fixed and the slot's
 #                   vmmc-supply. Same short notation as inject-uboot-mmc-dt.sh:
 #                   a bare int is an active-high pin, an object
@@ -64,11 +73,22 @@
 #                   (BR2_THINGINO_AUDIO_DMIC): enables the generic board's
 #                   &dmic, which it leaves disabled because its pins are often
 #                   GPIOs on boards without one.
+#   I2C buses     - the extra SoC I2C buses of the profile's
+#                   BR2_PACKAGE_THINGINO_KOPT_I2C_BUS1/2 and their pin
+#                   choices (read from the Buildroot .config passed in): the
+#                   generic board's &i2c1/&i2c2 get that pin group and are
+#                   enabled, and the three controllers are aliased i2c0..i2c2
+#                   so the bus numbers match the vendor kernels'.
 #   ethernet      - "0" when the profile has no wired Ethernet (no
 #                   BR2_ETHERNET): disables the generic board's &mac, so its
 #                   RMII pins are not muxed on a board that wires them to
 #                   something else or not at all; U-Boot drops the MAC on the
 #                   same condition. Empty leaves the MAC as the board has it.
+#   SPI NAND      - with BR2_THINGINO_FLASH_NAND, the generic board's &sfc
+#                   flash@0 becomes compatible = "spi-nand" with label
+#                   "sfc_nand" (the MTD name the generated mtdparts= uses) and
+#                   quad transfers on XBurst2 (single line on the T31); partitions stay the
+#                   boot loader's.
 #   leds          - the status LEDs of the profile's BR2_THINGINO_LED_<c>_GPIO
 #                   and _ACTIVE_LOW, read from the Buildroot .config passed
 #                   in: a gpio-leds node with one led_<c> each, off at boot,
@@ -81,13 +101,30 @@
 #                   channel off (low). An active-low pin would light there and
 #                   is left a GPIO, as is a channel the system timer owns. A
 #                   later GPIO write takes the pad back; pwm-ctrl returns it.
+#                   The 4.4 T41 takes the same lights by the same rules as
+#                   kernel options (t41-pwm-channels.py): keep them in step.
+#
+#   V4L2 sensor   - with BR2_SENSOR_1_V4L2, the node of the sensor's mainline
+#                   driver (BR2_SENSOR_1_NAME) on its I2C bus: compatible,
+#                   address, clock and bus (MIPI lanes and link frequency, or
+#                   the DVP bus) from a table per SoC and sensor, the reset and
+#                   power-down lines from reset_gpio= and pwdn_gpio= in
+#                   BR2_SENSOR_1_PARAMS (the table's default reset line when
+#                   absent). The node carries no pinctrl: the ISP node's
+#                   pinctrl owns the MCLK and DVP pads. A sensor the table
+#                   does not know on the SoC fails the build.
+#                   With BR2_SENSOR_2_V4L2 as well, a second node of the same
+#                   model (BR2_SENSOR_2_NAME is <model>s1, the name libimp
+#                   registers it by) goes on the pair's own I2C bus without a
+#                   reset line, and both carry the ovti,frame-sync role of the
+#                   pair; a model without a pair in the table fails the build.
 #
 # Numeric gpio flags are emitted (ACTIVE_LOW=1) so the fragment needs no
 # dt-bindings include. What the generic board does not describe is skipped
 # with a message, never guessed: no &msc1 node with its pins, no gpio bank
 # label, no pinctrl line on &msc0.
 #
-# Usage: inject-kernel-dt.sh <thingino.json> <linux-dir> [wifi-interface] [bus-width] [dmic] [ethernet] [br2-config]
+# Usage: inject-kernel-dt.sh <thingino.json> <linux-dir> [wifi-interface] [bus-width] [dmic] [ethernet] [br2-config] [usb] [usb-mode]
 set -e
 
 JSON="$1"
@@ -97,6 +134,8 @@ BUSW="$4"
 DMIC="$5"
 ETH="$6"
 BR2CFG="$7"
+USB="$8"
+USBMODE="$9"
 DTSDIR="$LINUX/arch/mips/boot/dts/ingenic"
 
 [ -f "$LINUX/.config" ] && [ -d "$DTSDIR" ] || exit 0
@@ -109,10 +148,10 @@ inc="$name-thingino-board.dtsi"
 rm -f "$DTSDIR/$inc.tmp"
 if [ -f "$JSON" ] || [ -n "$BUSW" ] || [ -n "$DMIC" ] || [ -n "$ETH" ] || [ -f "$BR2CFG" ]; then
 	python3 - "$JSON" "$dts" "$WIFI" "$BUSW" "$DMIC" "$ETH" "$BR2CFG" \
-		"$LINUX/drivers/pinctrl/pinctrl-ingenic.c" >"$DTSDIR/$inc.tmp" <<'PY'
+		"$LINUX/drivers/pinctrl/pinctrl-ingenic.c" "$USB" "$USBMODE" >"$DTSDIR/$inc.tmp" <<'PY'
 import json, os, re, sys
 
-jpath, dts, wifi, busw, dmic, eth, br2cfg, pinsrc = sys.argv[1:9]
+jpath, dts, wifi, busw, dmic, eth, br2cfg, pinsrc, usb, usbmode = sys.argv[1:11]
 name = os.path.basename(dts)
 root = json.load(open(jpath)) if os.path.isfile(jpath) else {}
 g = root.get("gpio", {})
@@ -124,12 +163,24 @@ def load(path, seen):
     seen.add(path)
     s = open(path).read()
     for inc in re.findall(r'^\s*#include\s+"([^"]+)"', s, re.M):
+        if inc.endswith("-thingino-board.dtsi"):  # this script's own output
+            continue
         s += "\n" + load(os.path.join(os.path.dirname(path), inc), seen)
     return s
 
 
 tree = load(dts, set())
 out = []
+
+# ---- no USB user in the profile: the controller and its PHY stay off ----------
+if usb == "0":
+    for lbl in ("otg", "otg_phy", "otg0", "otg1", "otg2", "otg_phy0", "otg_phy1", "otg_phy2"):
+        if re.search(r"^&%s\s*\{" % lbl, tree, re.M):
+            out.append("&%s {\t/* no USB user in the profile */\n\tstatus = \"disabled\";\n};\n" % lbl)
+
+# ---- the camera is a USB device: the controller is fixed to peripheral --------
+elif usbmode == "peripheral" and re.search(r"^&otg\s*\{", tree, re.M):
+    out.append("&otg {\t/* the profile is a USB device */\n\tdr_mode = \"peripheral\";\n};\n")
 
 
 def say(msg):
@@ -392,14 +443,65 @@ if isinstance(amp, dict):
                    % (bus, addr, "".join("\t\t%s\n" % p for p in props)))
         say("amplifier %s on i2c%d 0x%02x" % (comp, bus, addr))
 
+# ---- the extra I2C buses: BR2_PACKAGE_THINGINO_KOPT_I2C_BUSn ----------------
+cfg = open(br2cfg).read() if os.path.isfile(br2cfg) else ""
+i2c_groups = {
+    1: (("PA16_PA17", "i2c1-data-a"), ("PB25_PB26", "i2c1-data-b")),
+    2: (("PB20_PB21", "i2c2-data-b1"), ("PB27_PB28", "i2c2-data-b2")),
+}
+i2c_nodes, i2c_pins = [], []
+for n in (1, 2):
+    if not re.search(r"^BR2_PACKAGE_THINGINO_KOPT_I2C_BUS%d=y$" % n, cfg, re.M):
+        continue
+    if not re.search(r"^&i2c%d\s*\{|^\s*i2c%d\s*:" % (n, n), tree, re.M):
+        say("no i2c%d node in the SoC, skipped" % n)
+        continue
+    grp = None
+    for pad, gname in i2c_groups[n]:
+        if re.search(r"^BR2_PACKAGE_THINGINO_KOPT_I2C_BUS%d_%s=y$" % (n, pad), cfg, re.M):
+            grp = (pad, gname)
+    if grp is None:
+        say("i2c%d has no pin choice, skipped" % n)
+        continue
+    i2c_pins.append("\tpins_i2c%d: i2c%d {\t/* %s */\n\t\tfunction = \"i2c%d\";\n"
+                    "\t\tgroups = \"%s\";\n\t};\n" % (n, n, grp[0], n, grp[1]))
+    i2c_nodes.append("&i2c%d {\t/* BR2_PACKAGE_THINGINO_KOPT_I2C_BUS%d */\n\tstatus = \"okay\";\n"
+                     "\tclock-frequency = <100000>;\n\n\tpinctrl-names = \"default\";\n"
+                     "\tpinctrl-0 = <&pins_i2c%d>;\n};\n" % (n, n, n))
+    say("i2c%d on %s" % (n, grp[0]))
+if i2c_nodes:
+    if not re.search(r"\bi2c1\s*=", tree):
+        out.append("/ {\n\taliases {\n\t\ti2c0 = &i2c0;\n\t\ti2c1 = &i2c1;\n\t\ti2c2 = &i2c2;\n\t};\n};\n")
+    out.append("&pinctrl {\n" + "\n".join(i2c_pins) + "};\n")
+    out.extend(i2c_nodes)
+
 # ---- the on-chip MAC: off on a profile without wired Ethernet ---------------
 if eth == "0":
     if re.search(r"^&mac\s*\{", tree, re.M):
         out.append("&mac {\t/* no BR2_ETHERNET */\n\tstatus = \"disabled\";\n};\n")
         say("no Ethernet, MAC disabled")
 
+# ---- SPI NAND: the SFC flash node is spi-nand, named for mtdparts= ----------
+# The generic board describes a jedec,spi-nor chip. mtd_set_of_node() takes the
+# MTD name from the label property, and the mtdparts= the boot loader passes
+# (NAND_FLASH_CONTROLLER in thingino.mk) must name that MTD, so every SoC gets
+# the same label. The controller is &sfc, or &sfc0 on the SoCs that have two.
+if re.search(r"^BR2_THINGINO_FLASH_NAND=y$", cfg, re.M):
+    blk = re.search(r"^&(sfc0?)\s*\{(.*?)^\};", tree, re.M | re.S)
+    if blk and re.search(r"^\s*flash@0\s*\{", blk.group(2), re.M):
+        # a NOR partition table in the generic board must not outlive the chip
+        drop = "\t\t/delete-node/ partitions;\n" if re.search(r"^\s*partitions\s*\{", blk.group(2), re.M) else ""
+        # quad on the XBurst2 SoCs (silicon-tested on the T40XP); the T31's WP/HOLD pads are
+        # shared with board GPIOs on some boards, so it stays on a single line
+        quad = "\t\tspi-rx-bus-width = <4>;\n\t\tspi-tx-bus-width = <4>;\n" \
+            if re.search(r'^BR2_SOC_FAMILY="(t40|t41|a1)"$', cfg, re.M) else ""
+        out.append("&%s {\t/* BR2_THINGINO_FLASH_NAND */\n\tflash@0 {\n\t\tcompatible = \"spi-nand\";\n"
+                   "\t\tlabel = \"sfc_nand\";\n%s%s\t};\n};\n" % (blk.group(1), quad, drop))
+        say("SPI NAND on the SFC (MTD name sfc_nand)")
+    else:
+        say("no &sfc flash@0 in the generic board, SPI NAND left alone")
+
 # ---- the status LEDs of the profile -----------------------------------------
-cfg = open(br2cfg).read() if os.path.isfile(br2cfg) else ""
 leds = []
 for c in "bgrvwy":
     m = re.search(r"^BR2_THINGINO_LED_%s_GPIO=(\d+)$" % c.upper(), cfg, re.M)
@@ -471,6 +573,109 @@ if re.search(r"^BR2_THINGINO_PWM_ENABLE=y$", cfg, re.M) and g:
         out.append("&pinctrl {\n" + "\n".join(nodes) + "};\n")
         out.append("&pwm {\t/* BR2_THINGINO_PWM_ENABLE */\n\tpinctrl-names = \"default\";\n"
                    "\tpinctrl-0 = %s;\n\tstatus = \"okay\";\n};\n" % ", ".join("<%s>" % r for r in refs))
+
+# ---- the V4L2 sensor: BR2_SENSOR_1_V4L2 -------------------------------------
+# (soc, sensor) -> i2c bus, address, compatible, clock lines, default reset
+# pin, power-down pin, endpoint properties; the values of the boards' device
+# trees in the kernel (thingino-<soc>-<sensor>.dts)
+MIPI = lambda f: "data-lanes = <1 2>;\n\t\t\t\tlink-frequencies = /bits/ 64 <%d>;" % f
+DVP = ("bus-type = <5>;\n\t\t\t\tbus-width = <10>;\n\t\t\t\thsync-active = <1>;\n"
+       "\t\t\t\tvsync-active = <1>;\n\t\t\t\tpclk-sample = <1>;")
+CIM24 = "clocks = <&cgu %s_CLK_CIM>;\n\t\tassigned-clocks = <&cgu %s_CLK_CIM>;\n\t\tassigned-clock-rates = <24000000>;"
+V4L2_SENSORS = {
+    ("t31", "gc2053"): (0, 0x37, "galaxycore,gc2053", "clocks = <&cgu T31_CLK_CIM>;", 18, None, MIPI(312000000)),
+    ("t31", "gc4653"): (0, 0x29, "galaxycore,gc4653",
+        "clocks = <&cgu T31_CLK_CIM>;\n\t\t/* 27 MHz is an integer divide of the 1080 MHz VPLL only */\n"
+        "\t\tassigned-clocks = <&cgu T31_CLK_VPLL>, <&cgu T31_CLK_CIM>;\n"
+        "\t\tassigned-clock-parents = <0>, <&cgu T31_CLK_VPLL>;\n"
+        "\t\tassigned-clock-rates = <1080000000>, <27000000>;", 18, None, MIPI(324000000)),
+    ("t10", "ov9712"): (0, 0x30, "ovti,ov9712", CIM24 % ("T20", "T20"), 18, 21, DVP),
+    ("t20", "jxf23"): (0, 0x40, "soi,jxf23", CIM24 % ("T20", "T20"), 18, None, DVP),
+    ("t21", "ov2735b"): (0, 0x3c, "ovti,ov2735b", CIM24 % ("T21", "T21"), 18, None, DVP),
+    ("t23", "sc2336"): (0, 0x30, "smartsens,sc2336", "clocks = <&cgu T23_CLK_CIM>;", 18, None, MIPI(202500000)),
+    ("t23", "os02n10"): (0, 0x3c, "ovti,os02n10", "clocks = <&cgu T23_CLK_CIM>;", 18, None, MIPI(391500000)),
+    ("t30", "sc4236"): (0, 0x30, "smartsens,sc4236", CIM24 % ("T30", "T30"), 18, None, MIPI(300000000)),
+    ("t32", "sc4336p"): (0, 0x30, "smartsens,sc4336p", "clocks = <&cgu T32_CLK_CIM>;", 20, None, MIPI(315000000)),
+    ("t33", "gc5613"): (0, 0x31, "galaxycore,gc5613", "clocks = <&cgu T32_CLK_CIM>;", 20, None, MIPI(424000000)),
+    ("t40", "gc4653"): (1, 0x29, "galaxycore,gc4653",
+        "clocks = <&cgu T40_CLK_CIM1>;\n\t\t/* 27 MHz is an integer divide of the 891 MHz EPLL */\n"
+        "\t\tassigned-clocks = <&cgu T40_CLK_EPLL>, <&cgu T40_CLK_CIM1>;\n"
+        "\t\tassigned-clock-parents = <0>, <&cgu T40_CLK_EPLL>;\n"
+        "\t\tassigned-clock-rates = <891000000>, <27000000>;\n"
+        "\t\tgalaxycore,fpn-reduction;", 91, None, MIPI(324000000)),
+    ("t41", "gc4023"): (0, 0x29, "galaxycore,gc4023",
+        "clocks = <&cgu T41_CLK_CIM>;\n\t\t/* 27 MHz divides the 1080 MHz VPLL the boot loader leaves running */\n"
+        "\t\tassigned-clocks = <&cgu T41_CLK_CIM>;\n"
+        "\t\tassigned-clock-parents = <&cgu T41_CLK_VPLL>;\n"
+        "\t\tassigned-clock-rates = <27000000>;", 91, None, MIPI(351000000)),
+}
+# two sensors of the same model, a frame synchronised pair (BR2_SENSOR_2_V4L2):
+# (soc, model) -> the I2C bus of the ISP's first and second sensor (the pairing
+# is the board's: on the QC5 the MIPI switch gives the first slot to the
+# sensor on I2C1, found by driving one bus's exposure and seeing which
+# channel moves), the address, the role in the frame sync of each (the
+# primary sensor, which also has the reset line, is on I2C0) and which of the
+# two has the reset line (None: neither)
+V4L2_PAIRS = {
+    ("t23", "os02n10"): ((1, 0), 0x3c, ("slave", "master"), 1),
+}
+
+
+def v4l2_cfgval(key):
+    m = re.search(r'^%s="?([^"\n]*)"?$' % key, cfg, re.M)
+    return m.group(1) if m else ""
+
+
+def v4l2_sensor_node(n):
+    soc = v4l2_cfgval("BR2_SOC_FAMILY")
+    # the second sensor of a pair is named <model>s1 for libimp
+    model = v4l2_cfgval("BR2_SENSOR_%d_NAME" % n)
+    if n == 2 and model.endswith("s1"):
+        model = model[:-2]
+    params = v4l2_cfgval("BR2_SENSOR_%d_PARAMS" % n)
+    ent = V4L2_SENSORS.get((soc, model))
+    if ent is None:
+        say("BR2_SENSOR_%d_V4L2: no device tree node known for %s on %s" % (n, model or "?", soc or "?"))
+        sys.exit(1)
+    bus, addr, comp, clk, reset, pwdn, ep = ent
+    props = ""
+    slot = None
+    if n == 2 or re.search(r"^BR2_SENSOR_2_V4L2=y$", cfg, re.M):
+        pair = V4L2_PAIRS.get((soc, model))
+        if pair is None:
+            say("BR2_SENSOR_2_V4L2: no pair known for %s on %s" % (model or "?", soc or "?"))
+            sys.exit(1)
+        props = "\t\tovti,frame-sync = \"%s\";\n" % pair[2][n - 1]
+        bus, addr = pair[0][n - 1], pair[1]
+        reset = reset if pair[3] == n - 1 else None
+        slot = n - 1
+    for key in ("reset_gpio", "pwdn_gpio"):
+        m = re.search(r"\b%s=(\d+)" % key, params)
+        if m and key == "reset_gpio":
+            reset = int(m.group(1))
+        elif m:
+            pwdn = int(m.group(1))
+    gpios = ""
+    for prop, pin, flag in (("reset-gpios", reset, 1), ("powerdown-gpios", pwdn, 0)):
+        if pin is None:
+            continue
+        if bank(pin) is None:
+            say("V4L2 sensor %s pin %d has no gpio bank label, skipped" % (prop, pin))
+            continue
+        gpios += "\t\t%s = <&%s %d %d>;\n" % (prop, bank(pin), pin % 32, flag)
+    sfx = "" if n == 1 else str(n)
+    out.append("&i2c%d {\t/* BR2_SENSOR_%d_V4L2 */\n\tv4l2_sensor%s: camera@%x {\n\t\tcompatible = \"%s\";\n"
+               "\t\treg = <0x%x>;\n\n\t\t%s\n\n"
+               "\t\t/* no pinctrl: the MCLK pad is muxed by &isp's, which the vendor ISP module claims */\n\n"
+               "%s%s\n\t\tport {\n\t\t\tv4l2_sensor%s_out: endpoint {\n%s\t\t\t\t%s\n\t\t\t};\n\t\t};\n\t};\n};\n"
+               % (bus, n, sfx, addr, comp, addr, clk, gpios, props, sfx,
+                  "" if slot is None else "\t\t\t\treg = <%d>;\n" % slot, ep))
+    say("V4L2 sensor %d: %s (%s) on i2c%d at 0x%02x, reset gpio %s" % (n, model, comp, bus, addr, reset))
+
+
+for n in (1, 2):
+    if re.search(r"^BR2_SENSOR_%d_V4L2=y$" % n, cfg, re.M):
+        v4l2_sensor_node(n)
 
 if out:
     print("/* Generated by thingino-kopt from the board's profile. */\n")

@@ -1,7 +1,7 @@
 THINGINO_ONVIF_SITE_METHOD = git
-THINGINO_ONVIF_SITE = https://github.com/themactep/thingino-onvif
+THINGINO_ONVIF_SITE = https://github.com/thingino/thingino-onvif
 THINGINO_ONVIF_SITE_BRANCH = master
-THINGINO_ONVIF_VERSION = bd51446d8f87f1dfd6ebb4a5306305cb1ae76ee0
+THINGINO_ONVIF_VERSION = 096344010a47fb145ee9f50743990dc8915fb676
 
 THINGINO_ONVIF_LICENSE = MIT
 THINGINO_ONVIF_LICENSE_FILES = LICENSE
@@ -32,6 +32,39 @@ define THINGINO_ONVIF_BUILD_CMDS
 		CFLAGS="$(TARGET_CFLAGS) $(THINGINO_ONVIF_CFLAGS)" \
 		LDFLAGS="$(TARGET_LDFLAGS)" -C $(@D) $(MAKE_OPTS)
 endef
+
+# The v2 PTZ command lines go with thingino-motors v2, which only 7.x builds
+# get and only outside WS and timps (same condition as thingino-motors.mk).
+# Every other build keeps the old single-letter commands from the template.
+ifneq ($(filter y,$(BR2_PACKAGE_THINGINO_MOTORS_WS) $(if $(BR2_PACKAGE_THINGINO_MOTORS_DW9714_ONLY),,$(BR2_PACKAGE_THINGINO_STREAMER_TIMPS))),)
+THINGINO_ONVIF_LEGACY_MOTORS = y
+else ifneq ($(KERNEL_VERSION_7),y)
+THINGINO_ONVIF_LEGACY_MOTORS = y
+endif
+
+ifneq ($(THINGINO_ONVIF_LEGACY_MOTORS),)
+# SetPreset asks the daemon to re-read its config; the old CLI calls that -R.
+define THINGINO_ONVIF_LEGACY_MOTORS_SOURCE
+	sed -i 's|/bin/motors reload|/bin/motors -R|' $(@D)/src/ptz_service.c
+endef
+THINGINO_ONVIF_POST_PATCH_HOOKS += THINGINO_ONVIF_LEGACY_MOTORS_SOURCE
+
+define THINGINO_ONVIF_LEGACY_MOTORS_TEMPLATE
+	sed -i \
+		-e '/"move_\(x\|y\|both\)_speed":/d' \
+		-e 's|"get_position": ".*"|"get_position": "/bin/motors -p"|' \
+		-e 's|"is_moving": ".*"|"is_moving": "/bin/motors -b"|' \
+		-e 's|"goto_home_position": ".*"|"goto_home_position": "/bin/motors -d b"|' \
+		-e 's|"jump_to_abs": ".*"|"jump_to_abs": "/bin/motors -d h -x %f -y %f"|' \
+		-e 's|"jump_to_rel": ".*"|"jump_to_rel": "/bin/motors -d g -x %f -y %f"|' \
+		-e 's|"move_both": ".*"|"move_both": "/bin/motors -d h -x %f -y %f"|' \
+		-e 's|"move_stop": ".*"|"move_stop": "/bin/motors -d s"|' \
+		-e 's|"move_x": ".*"|"move_x": "/bin/motors -d h -x %f"|' \
+		-e 's|"move_y": ".*"|"move_y": "/bin/motors -d h -y %f"|' \
+		$(TARGET_DIR)/etc/onvif.json
+endef
+THINGINO_ONVIF_POST_INSTALL_TARGET_HOOKS += THINGINO_ONVIF_LEGACY_MOTORS_TEMPLATE
+endif
 
 define THINGINO_ONVIF_INSTALL_TARGET_CMDS
 	$(INSTALL) -m 0755 -d $(TARGET_DIR)/var/www/onvif/device_service_files
