@@ -1,0 +1,61 @@
+name: Build-and-publish
+on:
+  workflow_dispatch:
+    
+permissions: write-all
+
+jobs:
+  build-bins:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: Install build dependencies
+        run: |
+          sudo apt install -y --no-install-recommends --no-install-suggests autoconf build-essential bc cmake cpio curl ca-certificates dosfstools file git gh make gawk jq lzop m4 mtools p7zip-full parted perl python3 python3-gmpy2 python3-setuptools procps rsync tzdata u-boot-tools unzip wget libgmp-dev libncurses-dev swig python3-dev libssl-dev dialog ripgrep shfmt nodejs npm ccache libusb-1.0-0-dev
+
+
+      - name: Build for camv4
+        run: |
+          make CAMERA=wyze_cam4_t41nq_os04d10_atbm6062s
+
+      - name: Build for floodlight
+        run: |
+          make CAMERA=wyze_camfl1_t31x_gc2053_atbm6031
+
+      - name: Build for sonoff b1p
+        run: |
+          make CAMERA=sonoff_b1p_t23n_sc2336_atbm6012bx
+          
+      - name: Build for pan camera
+        run: |
+          make CAMERA=wyze_campan2_t31x_gc2053_atbm6031          
+          
+      - name: Build for wuuk camera
+        run: |
+          make CAMERA=wuuk_y0310_t31x_sc401ai_ssv6158
+          
+      - name: test
+        run: |
+          ls -la output/elys/*/images/thingino-*.bin
+
+      - name: get date/date 
+        env:
+         TZ: "America/Chicago"
+        run: | 
+          echo "NOW=$(date +'%m-%d-%Y-%I.%M.%S.%p')" >> $GITHUB_ENV
+          
+          
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.NOW }}
+          prerelease: false
+          draft: false
+          body: ${{ github.event.head_commit.message }}
+          files: output/elys/*/images/thingino-*.bin
+          name: "Bin Release ${{ env.NOW }}"           
+
